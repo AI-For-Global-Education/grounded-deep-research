@@ -50,6 +50,10 @@ of questions/documents and run one or more workers; items are claimed with
 `SELECT … FOR UPDATE SKIP LOCKED`, retried on failure, and recovered if a worker
 dies mid-item.
 
+> **How are the agents prompted and in what order do they run?** See
+> **[PIPELINE.md](./PIPELINE.md)** — the exact sequence, what each agent is told,
+> the JSON/Markdown output contracts, and the grounding + guardrail rules.
+
 ## Why it's different from "just call an LLM"
 
 - **Grounded.** The model only sees passages retrieved from your corpus, wrapped
