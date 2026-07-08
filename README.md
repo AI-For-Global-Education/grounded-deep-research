@@ -181,6 +181,28 @@ helper (`rl_cosine_similarity`). This keeps deployment trivial and needs no
 extension. For a large corpus, switch the embedding columns to `pgvector` and use
 its `<=>` operator — see [REPURPOSING.md](./REPURPOSING.md#swapping-the-vector-store).
 
+## External services & data flow
+
+Everything below is **opt-in and credential-gated** — a fresh clone with no `.env`
+calls nothing except the LLM. No credentials are committed; all come from
+environment variables.
+
+| Service | Module | Required? | What leaves your machine |
+|---------|--------|-----------|--------------------------|
+| **Azure OpenAI** | `src/ai.ts` | **Yes** | Your questions and the retrieved corpus passages, sent for planning, synthesis, critique, and embeddings. |
+| **Azure Blob Storage** | `src/research-artifacts.ts` | No | Large batch inputs/outputs — only if `RESEARCH_STORAGE_CONNECTION` is set; otherwise they stay on local disk (`.research-artifacts/`). |
+| **Crossref / OpenAlex / Unpaywall / Semantic Scholar / CORE** | `src/research-access.ts` | No | Only the DOIs / titles you look up, only for the `research-access` batch type, and only for providers you've given a contact email or API key. |
+
+Notes:
+
+- The core pipeline (plan → retrieve → synthesize → critique → revise) needs
+  **only Azure OpenAI**. The scholarly source-finder and blob storage are optional.
+- Each scholarly provider activates only when its credential is present
+  (`configuredResearchAccess()`); Crossref, OpenAlex, and Unpaywall need just a
+  contact email, not an API key.
+- If you work with confidential material, note that enabling the scholarly finder
+  sends your lookup DOIs/titles to those third-party APIs.
+
 ## Security
 
 - **No secrets are committed.** All credentials come from environment variables;
