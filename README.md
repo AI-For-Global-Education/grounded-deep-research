@@ -1,0 +1,192 @@
+# Deep Research Pipeline
+
+A source-grounded, multi-stage research pipeline that produces cited reports over
+**your own document corpus** — not the open web. Give it a question; it plans
+retrieval queries, pulls the most relevant passages from your corpus, writes a
+report that cites every substantive claim with `[S1]`-style ids, then critiques
+and revises its own draft before saving.
+
+It is built to be **repurposed**. All the domain-specific language lives in one
+config file; the retrieval, citation discipline, critique, and revision logic is
+domain-neutral. Point it at legal documents, product docs, a literature corpus,
+internal wikis, support tickets — anything you can turn into text.
+
+> Extracted and open-sourced from a production system. Wired to **Azure OpenAI**
+> and **PostgreSQL**. See [REPURPOSING.md](./REPURPOSING.md) to adapt it.
+
+---
+
+## What it does
+
+```
+                    ┌─────────────────────────────────────────────────────┐
+   question ──────► │  1. PLAN     turn the question into retrieval queries│
+                    │              + an optimized prompt + an outline (LLM)│
+                    ├─────────────────────────────────────────────────────┤
+                    │  2. RETRIEVE hybrid search over your corpus:         │
+                    │              semantic (embeddings) + full-text       │
+                    ├─────────────────────────────────────────────────────┤
+                    │  3. SYNTHESIZE  write a grounded report; cite [S1]…  │
+                    │                 (never invents sources/pages/authors)│
+                    ├─────────────────────────────────────────────────────┤
+                    │  4. CRITIQUE    examiner scores it + flags           │
+                    │                 unsupported claims (LLM)             │
+                    ├─────────────────────────────────────────────────────┤
+                    │  5. REVISE      fix the flagged issues, then         │
+                    │     (+re-check) re-score  [tier1 profile only]       │
+                    └─────────────────────────────────────────────────────┘
+                                          │
+                                          ▼
+                    report (markdown + citations + quality score),
+                    persisted to Postgres with a full event trail
+```
+
+**For long documents** there is a sectioned mode: split a big document into N
+sections, research each independently (in parallel via the batch queue), then a
+final assembly pass merges the section reports into one coherent document report.
+
+**For scale** there is a durable, Postgres-backed batch queue. Drop in a manifest
+of questions/documents and run one or more workers; items are claimed with
+`SELECT … FOR UPDATE SKIP LOCKED`, retried on failure, and recovered if a worker
+dies mid-item.
+
+## Why it's different from "just call an LLM"
+
+- **Grounded.** The model only sees passages retrieved from your corpus, wrapped
+  as `<source id="S1">…</source>` blocks, and is told to treat them as data, not
+  instructions (a prompt-injection guard). Claims must cite a source id.
+- **Self-checking.** A separate critic pass scores the draft and lists
+  unsupported claims; the revise pass must address them. Empty or degenerate
+  model output is detected and rejected rather than saved as a blank report.
+- **Auditable.** Every run stores its plan, the exact sources retrieved, an event
+  timeline, a quality score, and the critic's outstanding issues.
+
+---
+
+## Quickstart
+
+### Prerequisites
+
+- Node.js 18+
+- PostgreSQL 14+ (local or managed)
+- An Azure OpenAI resource with a **chat** deployment and an **embedding**
+  deployment
+
+### 1. Install
+
+```bash
+git clone <your-fork-url> deep-research-pipeline
+cd deep-research-pipeline
+npm install
+```
+
+### 2. Configure
+
+```bash
+cp .env.example .env
+# edit .env: set DATABASE_URL and the AZURE_OPENAI_* values.
+# also set the DOMAIN PROFILE strings so prompts describe your corpus.
+```
+
+### 3. Create the schema
+
+```bash
+psql "$DATABASE_URL" -f db/schema.sql
+```
+
+### 4. Ingest a corpus
+
+Point it at a folder of `.md` / `.txt` files. Each file is chunked and embedded.
+
+```bash
+npm run ingest -- --dir ./my-docs --collection my-corpus
+```
+
+### 5. Run a research report
+
+```bash
+npm run research -- \
+  --question "What does the corpus say about onboarding retention?" \
+  --collection my-corpus \
+  --out report.md
+```
+
+That runs the full plan → retrieve → synthesize → critique loop and writes the
+cited markdown report to `report.md`. Add `--profile tier1` for the slower,
+higher-quality reasoning + revise + re-critique path.
+
+---
+
+## Batch queue & long documents
+
+Create a batch from a manifest (JSONL — one item per line, see
+[`examples/manifest.example.jsonl`](./examples/manifest.example.jsonl)):
+
+```bash
+# Audit a set of documents/questions
+npm run batch -- create --manifest ./examples/manifest.example.jsonl --type gap-audit --collection my-corpus
+
+# Long-document mode: split each document into 4 sections, audit each,
+# then auto-assemble one report per document
+npm run batch -- create --manifest ./my-chapters.jsonl --type gap-audit --sectioned --section-target 4
+
+# Drain the queue (run several in parallel if you like)
+npm run worker -- --batch-id <id> --max-items 100
+
+# Check progress
+npm run batch -- status --id <id>
+```
+
+Large item inputs/outputs are stored as **artifacts** — on the local filesystem
+by default (`.research-artifacts/`), or in Azure Blob Storage if you set
+`RESEARCH_STORAGE_CONNECTION`.
+
+---
+
+## Report types
+
+Pass `--report-type` (CLI) or `reportType` (API). All are grounded and cited:
+
+| Type | Use it for |
+|------|-----------|
+| `briefing` | A decision-oriented briefing (default) |
+| `evidence-map` | Map the evidence landscape for a question |
+| `implementation-plan` | Turn evidence into a plan |
+| `literature-synthesis` | Synthesize across many sources |
+| `gap-audit` | Audit a supplied draft/claim for unsupported statements & missing evidence, classified by how each gap can be closed |
+
+---
+
+## Project layout
+
+| Path | Purpose |
+|------|---------|
+| `src/config.ts` | **The file you edit to repurpose it** — domain profile + all prompts |
+| `src/research.ts` | Core pipeline: plan → retrieve → synthesize → critique → revise |
+| `src/retrieval.ts` | Hybrid semantic + full-text retrieval over the corpus |
+| `src/ai.ts` | Azure OpenAI client (chat, Responses API, embeddings) |
+| `src/db.ts` | Postgres pool + query helpers |
+| `src/research-sectioning.ts` | Split a long document into balanced sections |
+| `src/research-assembly.ts` | Merge section reports into one document report |
+| `src/research-batches.ts` | Durable batch queue (claim / retry / stale-recovery / assembly) |
+| `src/research-artifacts.ts` | Large input/output storage (local FS or Azure Blob) |
+| `src/research-access.ts` | Optional scholarly source-finder (Crossref/OpenAlex/…) |
+| `bin/*.ts` | CLIs: `ingest`, `research`, `batch`, `worker` |
+| `db/schema.sql` | One idempotent schema file (corpus + research + queue) |
+
+## Retrieval, without pgvector
+
+Embeddings are stored as `double precision[]` and scored with a small SQL cosine
+helper (`rl_cosine_similarity`). This keeps deployment trivial and needs no
+extension. For a large corpus, switch the embedding columns to `pgvector` and use
+its `<=>` operator — see [REPURPOSING.md](./REPURPOSING.md#swapping-the-vector-store).
+
+## Security
+
+- **No secrets are committed.** All credentials come from environment variables;
+  `.env` is gitignored. Never commit a real `.env`, connection string, or key.
+- Retrieved source text is treated as untrusted data in the prompts.
+
+## License
+
+[MIT](./LICENSE).
