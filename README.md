@@ -1,4 +1,4 @@
-# Deep Research Pipeline
+# Grounded Deep Research
 
 A source-grounded, multi-stage research pipeline that produces cited reports over
 **your own document corpus** — not the open web. Give it a question; it plans
@@ -13,6 +13,54 @@ internal wikis, support tickets — anything you can turn into text.
 
 > Extracted and open-sourced from a production system. Wired to **Azure OpenAI**
 > and **PostgreSQL**. See [REPURPOSING.md](./REPURPOSING.md) to adapt it.
+
+## How it works, in plain terms
+
+You give it a folder of your own documents and a question. It retrieves the
+passages that match the question, writes a report from those passages only, and
+cites the source passage for every substantive claim, so you can check each one.
+A second model call then scores the report and lists any claim the documents do
+not support.
+
+## Who it’s for and what you need
+
+Use it on any set of your own documents where answers must be traced to a source:
+policies, research literature, product docs, internal wikis, legal papers.
+
+You need:
+- Node.js 18 or later
+- A PostgreSQL 14+ database
+- An Azure OpenAI resource with a chat model and an embedding model
+- Your documents as .md or .txt files
+
+## New to Azure?
+
+The pipeline needs two models from Azure OpenAI: one that writes, and an
+embedding model, which turns text into numbers so passages can be searched by
+meaning. If you have never used Azure:
+
+1. Get an Azure subscription.
+2. Create an Azure OpenAI resource and deploy one chat model and one embedding
+   model. Microsoft’s guide covers both:
+   [Create and deploy an Azure OpenAI resource](https://learn.microsoft.com/en-us/azure/foundry-classic/openai/how-to/create-resource).
+3. Copy the resource’s endpoint and key, and the name you gave each deployment,
+   into `.env`.
+
+The database can be PostgreSQL on your own computer or a managed one such as
+[Azure Database for PostgreSQL](https://learn.microsoft.com/en-us/azure/postgresql/configure-maintain/quickstart-create-server).
+Not using Azure? Another provider means changing four functions in `src/ai.ts`;
+see [REPURPOSING.md](./REPURPOSING.md).
+
+## The easy way: ask your AI coding assistant
+
+Open this folder in Claude Code, GitHub Copilot, Cursor or Codex and say:
+
+> Read AGENTS.md, then set this project up for my documents in ./my-docs
+> and answer: "<your question>"
+
+## Doing it yourself
+
+Follow the Quickstart below.
 
 ---
 
@@ -79,8 +127,8 @@ dies mid-item.
 ### 1. Install
 
 ```bash
-git clone <your-fork-url> deep-research-pipeline
-cd deep-research-pipeline
+git clone https://github.com/AI-For-Global-Education/grounded-deep-research.git
+cd grounded-deep-research
 npm install
 ```
 

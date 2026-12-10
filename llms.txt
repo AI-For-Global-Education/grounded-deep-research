@@ -1,0 +1,19 @@
+# Grounded Deep Research
+
+> Open-source TypeScript pipeline that answers questions from your own documents. It plans
+> searches, retrieves passages with embedding and full-text search in PostgreSQL, writes a
+> report that cites every claim, then runs a critic pass that flags unsupported claims.
+> Runs on Azure OpenAI; another provider means changing four functions in src/ai.ts.
+> MIT licence. Published by AI For Global Education.
+
+- Input: .md or .txt files, and a question
+- Output: a Markdown report with [S1]-style citations, a quality score and the critic's open issues
+- Modes: one report, a batch queue for many questions, and long-document mode (audit each section, then assemble one report)
+- Report types: briefing, evidence-map, implementation-plan, literature-synthesis, gap-audit
+- Paper finder (optional): from a DOI or title, finds the paper and open-access PDFs through Crossref, OpenAlex, Unpaywall, Semantic Scholar and CORE
+
+## Docs
+- [README.md](https://github.com/AI-For-Global-Education/grounded-deep-research/blob/main/README.md): what it does, setup for people new to Azure, quickstart, commands
+- [AGENTS.md](https://github.com/AI-For-Global-Education/grounded-deep-research/blob/main/AGENTS.md): setup steps for AI coding assistants
+- [PIPELINE.md](https://github.com/AI-For-Global-Education/grounded-deep-research/blob/main/PIPELINE.md): each stage and what each model call is told
+- [REPURPOSING.md](https://github.com/AI-For-Global-Education/grounded-deep-research/blob/main/REPURPOSING.md): adapt the domain, model provider, vector store or report types
