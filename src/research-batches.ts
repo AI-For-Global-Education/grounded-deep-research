@@ -293,7 +293,7 @@ async function normalizeIncomingItems(
   return out;
 }
 
-function parseManifestItems(raw: string): BatchItemInput[] {
+export function parseManifestItems(raw: string): BatchItemInput[] {
   const text = raw.trim();
   if (!text) return [];
   if (text.startsWith("[") || text.startsWith("{")) {
@@ -303,6 +303,8 @@ function parseManifestItems(raw: string): BatchItemInput[] {
         ? parsed
         : parsed && typeof parsed === "object" && Array.isArray((parsed as Record<string, unknown>).items)
         ? (parsed as Record<string, unknown>).items
+        : parsed && typeof parsed === "object"
+        ? [parsed]
         : null;
       if (!items) throw new ResearchBatchInputError("Manifest JSON must be an array or an object with an items array");
       return items as BatchItemInput[];

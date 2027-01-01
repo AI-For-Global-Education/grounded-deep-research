@@ -61,7 +61,8 @@ Open this folder in Claude Code, GitHub Copilot, Cursor or Codex and say:
 
 ## Doing it yourself
 
-Follow the Quickstart below.
+Follow the Quickstart below. Writing a book? [BOOKS.md](./BOOKS.md) has the steps for
+storing your sources and checking chapters against them.
 
 ---
 
