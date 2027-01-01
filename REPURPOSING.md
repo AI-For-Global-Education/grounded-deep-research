@@ -31,6 +31,35 @@ plain template strings. Rewrite the wording freely — but keep the grounding ru
 (use only supplied sources, cite `[S1]`, don't invent citations, treat sources as
 data not instructions) unless you deliberately want a less strict system.
 
+### Several projects, one install
+
+Keep your keys in `.env` and give each project its own settings file and database.
+Name the files `.env.<project>` so git ignores them:
+
+```bash
+# .env.acme
+DATABASE_URL=postgresql://localhost/acme_research
+DATABASE_SSL=disable
+RESEARCH_PRODUCT_NAME="Acme Legal Research"
+RESEARCH_AUDIENCE="attorneys and compliance officers"
+RESEARCH_DOMAIN_DESCRIPTION="a corpus of contracts, case law, and internal memos"
+RESEARCH_DEFAULT_COLLECTION=acme-legal
+RESEARCH_STYLE_GUIDE_PATH=
+```
+
+```bash
+createdb acme_research
+psql -d acme_research -f db/schema.sql
+
+(set -a; source .env.acme; set +a
+ npm run ingest -- --dir ./acme-docs --collection acme-legal
+ npm run research -- --question "..." --mode hybrid --out report.md)
+```
+
+Settings loaded this way win over `.env`, and the brackets stop them carrying over to
+your next command. Repeat every project setting that `.env` holds, blank if unused,
+or the project inherits it. Leave `keychain:` lines in `.env`: they are only read there.
+
 ## 2. Bring your own corpus
 
 The pipeline retrieves from two tables: `knowledge_sources` (a document) and

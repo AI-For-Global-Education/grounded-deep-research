@@ -197,6 +197,8 @@ Set `RESEARCH_SOURCES`, `RESEARCH_CHECKS`, `RESEARCH_JUDGES` and `RESEARCH_WITHO
 in `.env` for standing choices; a flag wins over them. Checks and judges act only on
 sources from outside your corpus. Batch runs use the corpus only. To add a part of
 your own, see [REPURPOSING.md](./REPURPOSING.md#10-add-or-remove-a-source-check-or-judge).
+To run a second project beside the first, see
+[Several projects, one install](./REPURPOSING.md#several-projects-one-install).
 
 ---
 
