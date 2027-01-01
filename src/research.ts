@@ -167,7 +167,7 @@ function sourceBlockChars(): number {
 }
 
 function tier1SynthesisMaxTokens(): number {
-  return envInt("AZURE_OPENAI_RESEARCH_TIER1_SYNTHESIS_MAX_TOKENS", 24000, 1000, 24000);
+  return envInt("AZURE_OPENAI_RESEARCH_TIER1_SYNTHESIS_MAX_TOKENS", 24000, 1000, 48000);
 }
 
 function normalizeMode(value: string | null | undefined): ResearchMode {
@@ -583,7 +583,7 @@ ${draft.slice(0, 70000)}`;
     timeoutMs: profile === "tier1" ? tier1StageTimeoutMs("REVISION", 480000) : 120000,
     deployment,
     useResponses: shouldUseResponses(profile, deployment),
-    maxTokens: profile === "tier1" ? 24000 : undefined,
+    maxTokens: profile === "tier1" ? 40000 : undefined,
     reasoningEffort: profile === "tier1" ? tier1ReasoningEffort() : undefined,
     textVerbosity: profile === "tier1" ? "high" : "medium",
   });

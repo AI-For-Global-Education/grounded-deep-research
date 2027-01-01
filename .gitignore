@@ -18,3 +18,7 @@ local.settings.json
 .idea/
 .vscode/
 *.log
+
+# Local copies of env files
+.env.*
+!.env.example
