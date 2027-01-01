@@ -1,0 +1,309 @@
+diff --git a/utils/azure_image_utils.py b/utils/azure_image_utils.py
+new file mode 100644
+index 0000000..6b9468e
+--- /dev/null
++++ b/utils/azure_image_utils.py
+@@ -0,0 +1,46 @@
++"""Draws PaperOrchestra's diagrams with an Azure OpenAI image deployment."""
++import base64
++import os
++import time
++
++import requests
++
++DEPLOYMENT = os.getenv("AZURE_IMAGE_DEPLOYMENT", "gpt-image-2.5-sunburst")
++# Both sides divisible by 16. Azure allows 3:1 at most, so 4:1 and 1:4 become 3:1 and 1:3.
++SIZES = {
++    "1:1": "1024x1024", "2:3": "1024x1536", "3:2": "1536x1024", "3:4": "1152x1536",
++    "4:3": "1536x1152", "4:5": "1088x1360", "5:4": "1360x1088", "9:16": "864x1536",
++    "16:9": "1536x864", "21:9": "1792x768", "4:1": "2112x704", "1:4": "704x2112",
++}
++CALLS = []
++
++
++def enabled():
++    return bool(os.getenv("AZURE_OPENAI_ENDPOINT") and os.getenv("AZURE_OPENAI_API_KEY"))
++
++
++def draw(prompt, aspect_ratio="16:9", system=None, attempts=6, quality="medium"):
++    """Returns base64 JPEG, or None when the drawing could not be made."""
++    url = (f"{os.environ['AZURE_OPENAI_ENDPOINT'].rstrip('/')}/openai/deployments/"
++           f"{DEPLOYMENT}/images/generations?api-version=2025-04-01-preview")
++    body = {"prompt": f"{system}\n\n{prompt}" if system else prompt, "n": 1,
++            "size": SIZES.get(aspect_ratio, "1536x864"), "quality": quality,
++            "output_format": "jpeg"}
++    for attempt in range(attempts):
++        try:
++            r = requests.post(url, json=body, timeout=240,
++                              headers={"api-key": os.environ["AZURE_OPENAI_API_KEY"]})
++        except requests.RequestException as e:
++            status, detail = "network", type(e).__name__
++        else:
++            status, detail = r.status_code, r.text[:300] if r.status_code != 200 else ""
++        CALLS.append({"deployment": DEPLOYMENT, "ratio": aspect_ratio, "status": status})
++        if status == 200:
++            image = r.json()["data"][0]["b64_json"]
++            base64.b64decode(image, validate=True)
++            return image
++        print(f"Azure image call failed ({status}): {detail}")
++        if status not in ("network", 408, 429, 500, 502, 503, 504):
++            return None
++        time.sleep(min(60, 10 * (attempt + 1)))
++    return None
+diff --git a/utils/claude_utils.py b/utils/claude_utils.py
+new file mode 100644
+index 0000000..f9de5b5
+--- /dev/null
++++ b/utils/claude_utils.py
+@@ -0,0 +1,99 @@
++"""Runs PaperOrchestra's model calls on the Anthropic API.
++
++Every agent reaches its model through gemini_utils.call_gemini_with_contents, so
++translating that one call (google.genai Parts in, text out) moves the whole
++pipeline: text, page images, PDFs and web search.
++"""
++import base64
++import json
++import os
++import threading
++
++import anthropic
++
++WRITER = os.getenv("CLAUDE_WRITER_MODEL", "claude-opus-5-6")
++SEARCHER = os.getenv("CLAUDE_SEARCH_MODEL", "claude-sonnet-5-6")
++SEARCH_MAX_USES = int(os.getenv("CLAUDE_SEARCH_MAX_USES", "5"))
++MAX_PAUSES = 5
++FALLBACK_BETA = "server-side-fallback-2026-07-01"
++
++_client = None
++_lock = threading.Lock()
++CALLS = []
++
++
++def enabled():
++    return bool(os.getenv("ANTHROPIC_API_KEY")) and not os.getenv("GEMINI_API_KEY")
++
++
++def client():
++    global _client
++    with _lock:
++        if _client is None:
++            _client = anthropic.Anthropic(max_retries=4)
++    return _client
++
++
++def to_block(part):
++    if isinstance(part, str):
++        return {"type": "text", "text": part.replace("Google Search", "web search")}
++    if getattr(part, "text", None):
++        return {"type": "text", "text": part.text}
++    data = part.inline_data
++    kind = "document" if data.mime_type == "application/pdf" else "image"
++    return {
++        "type": kind,
++        "source": {
++            "type": "base64",
++            "media_type": data.mime_type,
++            "data": base64.standard_b64encode(data.data).decode(),
++        },
++    }
++
++
++def call(contents, model_name, generation_configs, parse, require_parsed, attempts=3):
++    cfg = dict(generation_configs or {})
++    searching = bool(cfg.get("tools"))
++    model = model_name if model_name.startswith("claude") else (SEARCHER if searching else WRITER)
++    request = {
++        "model": model,
++        "max_tokens": 64000,
++        "output_config": {"effort": "low" if searching else "medium"},
++        "betas": [FALLBACK_BETA],
++        "fallbacks": "default",
++    }
++    if cfg.get("system_instruction"):
++        request["system"] = cfg["system_instruction"]
++    if searching:
++        request["tools"] = [
++            {"type": "web_search_20260318", "name": "web_search", "max_uses": SEARCH_MAX_USES}
++        ]
++    first = [{"role": "user", "content": [to_block(c) for c in contents]}]
++
++    for attempt in range(attempts):
++        messages, text = list(first), ""
++        for _ in range(MAX_PAUSES + 1):
++            with client().beta.messages.stream(messages=messages, **request) as stream:
++                reply = stream.get_final_message()
++            text += "".join(b.text for b in reply.content if b.type == "text")
++            server = getattr(reply.usage, "server_tool_use", None)
++            CALLS.append({
++                "model": reply.model, "stop": reply.stop_reason,
++                "in": reply.usage.input_tokens, "out": reply.usage.output_tokens,
++                "searches": getattr(server, "web_search_requests", 0) or 0,
++                "kinds": sorted({b["type"] for b in first[0]["content"]}),
++            })
++            if os.getenv("CLAUDE_CALL_LOG"):
++                with _lock, open(os.environ["CLAUDE_CALL_LOG"], "a") as f:
++                    f.write(json.dumps(CALLS[-1]) + "\n")
++            if reply.stop_reason != "pause_turn":
++                break
++            messages.append({"role": "assistant", "content": reply.content})
++        if reply.stop_reason in ("refusal", "max_tokens", "pause_turn"):
++            print(f"Claude stopped early: {reply.stop_reason} (attempt {attempt + 1})")
++            continue
++        parsed = parse(text)
++        if parsed is not None or not require_parsed:
++            return {"raw_response": text, "parsed_response": parsed}
++        print(f"Claude reply could not be parsed (attempt {attempt + 1})")
++    raise RuntimeError(f"No usable reply from {model} after {attempts} attempts")
+diff --git a/utils/gemini_utils.py b/utils/gemini_utils.py
+index b0cfabc..fd14eda 100644
+--- a/utils/gemini_utils.py
++++ b/utils/gemini_utils.py
+@@ -27,6 +27,7 @@ import threading
+ import dotenv
+ 
+ from utils.common_utils import get_image_mime_type
++from utils import azure_image_utils, claude_utils
+ 
+ dot_file = os.path.join(os.path.dirname(__file__), "../.env")
+ dotenv.load_dotenv(dot_file)
+@@ -170,6 +171,12 @@ def call_gemini_with_contents(
+     Calls the Gemini API (text-only) with retry logic and exponential backoff.
+     """
+ 
++    if claude_utils.enabled():
++        return claude_utils.call(
++            contents, model_name, generation_configs,
++            result_parsing_func, check_parsed_response_not_none,
++        )
++
+     raw_response = None
+     parsed_response = None
+ 
+@@ -297,6 +304,11 @@ def generate_image_with_gemini(
+     if generation_configs is None:
+         generation_configs = {}
+ 
++    if azure_image_utils.enabled():
++        return azure_image_utils.draw(
++            prompt, aspect_ratio, generation_configs.get("system_instruction")
++        )
++
+     genai_client = get_genai_client()
+     for attempt in range(max_retries):
+         try:
+diff --git a/utils/paper_banana_utils.py b/utils/paper_banana_utils.py
+index cd41aeb..f159ff4 100644
+--- a/utils/paper_banana_utils.py
++++ b/utils/paper_banana_utils.py
+@@ -22,6 +22,7 @@ import json_repair
+ from typing import Dict, Any, List, Tuple
+ from google.genai import types
+ 
++from utils import plot_sandbox
+ from utils.gemini_utils import (
+     call_gemini_with_text_prompt,
+     call_gemini_with_contents,
+@@ -299,6 +300,9 @@ def execute_plot_code_worker(code_text: str) -> str:
+     match = re.search(r"```python(.*?)```", code_text, re.DOTALL)
+     code_clean = match.group(1).strip() if match else code_text.strip()
+ 
++    if plot_sandbox.available():
++        return plot_sandbox.run(code_clean)
++
+     plt.switch_backend("Agg")
+     plt.close("all")
+     plt.rcdefaults()
+diff --git a/utils/pdf_utils.py b/utils/pdf_utils.py
+index f55f4c9..aee69d9 100644
+--- a/utils/pdf_utils.py
++++ b/utils/pdf_utils.py
+@@ -184,6 +184,10 @@ def compile_latex(cwd, pdf_file, texfile_name="template", timeout=30):
+         ["pdflatex", "-interaction=nonstopmode", f"{texfile_name}.tex"],
+     ]
+ 
++    if not shutil.which("pdflatex") and shutil.which("tectonic"):
++        commands = [["tectonic", "-Z", "continue-on-errors", f"{texfile_name}.tex"]]
++        timeout = max(timeout, 300)
++
+     execution_logs = []
+ 
+     for command in commands:
+diff --git a/utils/plot_sandbox.py b/utils/plot_sandbox.py
+new file mode 100644
+index 0000000..6519856
+--- /dev/null
++++ b/utils/plot_sandbox.py
+@@ -0,0 +1,49 @@
++"""Runs model-written matplotlib code in a separate, locked-down process.
++
++It gets no API keys, no network, no read access to the home folder, and can
++write only to its own temporary folder (macOS sandbox-exec).
++"""
++import base64
++import os
++import subprocess
++import sys
++import tempfile
++
++# Some generated scripts close their figure, which would leave nothing to save.
++HEADER = '''
++import matplotlib.pyplot as _p
++_p.close = lambda *args, **kwargs: None
++'''
++FOOTER = '''
++import matplotlib.pyplot as _p
++if _p.get_fignums():
++    _p.savefig("figure.jpg", format="jpeg", bbox_inches="tight", dpi=300)
++'''
++
++
++def available():
++    return os.path.exists("/usr/bin/sandbox-exec")
++
++
++def run(code, timeout=120):
++    with tempfile.TemporaryDirectory(prefix="po_plot_") as tmp:
++        tmp = os.path.realpath(tmp)
++        with open(os.path.join(tmp, "plot.py"), "w", encoding="utf-8") as f:
++            f.write(HEADER + code + FOOTER)
++        profile = (f'(version 1)(allow default)(deny network*)(deny file-write*)'
++                   f'(allow file-write* (subpath "{tmp}") (literal "/dev/null"))'
++                   f'(deny file-read* (subpath "{os.path.expanduser("~")}"))')
++        env = {"PATH": "/usr/bin:/bin", "HOME": tmp, "TMPDIR": tmp, "MPLCONFIGDIR": tmp,
++               "MPLBACKEND": "Agg"}
++        try:
++            done = subprocess.run(["/usr/bin/sandbox-exec", "-p", profile, sys.executable, "plot.py"],
++                                  cwd=tmp, env=env, capture_output=True, text=True, timeout=timeout)
++        except subprocess.TimeoutExpired:
++            print("Error executing plot code: timed out")
++            return None
++        path = os.path.join(tmp, "figure.jpg")
++        if done.returncode or not os.path.exists(path):
++            print(f"Error executing plot code: {done.stderr.strip()[-400:] or 'no figure drawn'}")
++            return None
++        with open(path, "rb") as f:
++            return base64.b64encode(f.read()).decode()
+diff --git a/utils/scholar_utils.py b/utils/scholar_utils.py
+index cdf7adc..67ac6a1 100644
+--- a/utils/scholar_utils.py
++++ b/utils/scholar_utils.py
+@@ -67,9 +67,17 @@ def s2_title_search(
+                 "limit": 3,
+                 "fields": "title,authors,venue,year,abstract,citationCount,journal,publicationDate",
+             },
+-            timeout=5,
++            timeout=15,
+         )
++        for wait in (2, 4, 8, 15):
++            if rsp.status_code != 429 and rsp.status_code < 500:
++                break
++            time.sleep(wait)
++            rsp = requests.get(
++                rsp.request.url, headers=headers, timeout=15
++            )
+         if rsp.status_code != 200:
++            print(f"      Semantic Scholar error {rsp.status_code} for '{title_query}'")
+             return None
+         results = rsp.json().get("data", [])
+         if not results:

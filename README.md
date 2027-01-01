@@ -64,6 +64,9 @@ Open this folder in Claude Code, GitHub Copilot, Cursor or Codex and say:
 Follow the Quickstart below. Writing a book? [BOOKS.md](./BOOKS.md) has the steps for
 storing your sources and checking chapters against them.
 
+Writing an academic paper? [integrations/paper-orchestra](./integrations/paper-orchestra/README.md)
+runs Google's PaperOrchestra on Claude.
+
 ---
 
 ## What it does
