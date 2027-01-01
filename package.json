@@ -13,9 +13,11 @@
     "research": "tsx bin/research-cli.ts",
     "batch": "tsx bin/batch-cli.ts",
     "worker": "tsx bin/worker.ts",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
+    "@anthropic-ai/sdk": "^1.25.0",
     "@azure/storage-blob": "^12.26.0",
     "openai": "^6.27.0",
     "pg": "^8.13.1"

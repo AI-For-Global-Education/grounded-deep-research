@@ -9,6 +9,7 @@
 - Input: .md or .txt files, and a question
 - Output: a Markdown report with [S1]-style citations, a quality score and the critic's open issues
 - Modes: one report, a batch queue for many questions, and long-document mode (audit each section, then assemble one report)
+- Optional sources: peer-reviewed papers from Consensus, and web pages found and quoted by Claude. Papers are checked against Crossref and OpenAlex, and retracted ones are dropped. Every source, check and judge can be switched on or off by name
 - Report types: briefing, evidence-map, implementation-plan, literature-synthesis, gap-audit
 - Paper finder (optional): from a DOI or title, finds the paper and open-access PDFs through Crossref, OpenAlex, Unpaywall, Semantic Scholar and CORE
 

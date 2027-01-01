@@ -27,6 +27,8 @@ All prompts live in [`src/config.ts`](./src/config.ts); the orchestration lives 
 ┌── 2. RETRIEVER (no LLM) ───────────────────────────────────────────────┐
 │  runs each search_query through hybrid search (semantic + full-text),  │
 │  merges by chunk id keeping the best score, ranks, keeps top N.        │
+│  Other chosen sources are searched at the same time. Their papers go   │
+│  through the chosen checks, then each source gets an equal share of N. │
 │  out: N source chunks  →  persisted as the run's citation list         │
 └────────────────────────────────────────────────────────────────────────┘
     │  (chunks as <source id="S1">…</source> blocks)
@@ -39,7 +41,8 @@ All prompts live in [`src/config.ts`](./src/config.ts); the orchestration lives 
     │  (draft + citation list)
     ▼
 ┌── 4. CRITIC ───────────────────────────────────────────────────────────┐
-│  in:  the draft + the available citations                              │
+│  in:  the draft + the available citations + any claims the             │
+│       weak-evidence rule found resting on one weak study               │
 │  out: JSON { quality_score, quality_issues[], unsupported_claims[],    │
 │              next_questions[] }                                        │
 │  note: a critic failure is recorded as a warning, not fatal            │
@@ -64,14 +67,16 @@ All prompts live in [`src/config.ts`](./src/config.ts); the orchestration lives 
 
 Every stage transition also writes a row to `knowledge_research_events`, so a run
 has a complete, inspectable audit trail (planning → retrieval → synthesis →
-critique → completed, plus any warnings).
+critique → completed, plus any warnings). The trail names the sources, checks and
+judges that ran, how many passages each source supplied, and every dropped paper
+with the reason.
 
 ### Stage summary
 
 | # | Agent | LLM call | Output contract | Guardrail |
 |---|-------|----------|-----------------|-----------|
 | 1 | Planner | chat / responses | **JSON** plan | defensive JSON parse + normalisation, fallback outline |
-| 2 | Retriever | *none* | ranked chunks | fails the run if nothing is found |
+| 2 | Retriever | *none*, or Claude when `web` is chosen | ranked chunks | fails the run if nothing is found; a source that fails is a warning |
 | 3 | Synthesizer | chat / responses | **Markdown** report | `assertSubstantiveMarkdown` (min length, reject missing-draft) |
 | 4 | Critic | chat / responses | **JSON** critique | failure downgraded to a warning |
 | 5 | Reviser *(tier1)* | responses | **Markdown** report | `isSubstantiveRevision` — discard bad revision, keep draft |

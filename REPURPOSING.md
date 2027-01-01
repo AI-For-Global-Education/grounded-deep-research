@@ -177,6 +177,21 @@ It powers the `research-access` batch type. If you don't do literature work,
 ignore it — nothing else depends on it. To enable a provider, set its contact
 email / API key in `.env`.
 
+## 10. Add or remove a source, check or judge
+
+Each one is a single file in `src/modules/`, listed in `src/modules/index.ts`.
+Nothing else in the pipeline names them.
+
+- **Source:** return ranked passages from `search()`. Fill in `facts` so the checks
+  and judges can work on them.
+- **Check:** return the items to drop, each with a reason.
+- **Judge:** return a one-line `label()` for a source, a `review()` of the finished
+  report, or both.
+
+Give it a unique `name`, list the environment variables it `needs`, and add it to
+`SOURCES`, `CHECKS` or `JUDGES`. The flags, `--without` and `--list` then pick it up.
+To take one out for good, delete its line.
+
 ---
 
 ## Before you publish your fork

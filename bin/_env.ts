@@ -1,10 +1,14 @@
 import fs from "fs";
 import path from "path";
+import { execFileSync } from "child_process";
 
 /**
  * Minimal .env loader (no dependency). Loads KEY=VALUE lines from the given file
  * into process.env without overriding variables already set in the real
  * environment. Surrounding single/double quotes on values are stripped.
+ *
+ * On a Mac, KEY=keychain:<item name> reads the value from the login Keychain, so
+ * the secret itself never has to be in the file.
  */
 export function loadEnv(file = ".env"): void {
   const target = path.resolve(process.cwd(), file);
@@ -22,7 +26,24 @@ export function loadEnv(file = ".env"): void {
     ) {
       value = value.slice(1, -1);
     }
+    if (value.startsWith("keychain:")) {
+      const secret = fromKeychain(value.slice("keychain:".length).trim());
+      if (secret) process.env[key] = secret;
+      else console.error(`${key}: no Keychain item called "${value.slice("keychain:".length).trim()}"`);
+      continue;
+    }
     process.env[key] = value;
+  }
+}
+
+function fromKeychain(item: string): string | null {
+  try {
+    return execFileSync("security", ["find-generic-password", "-s", item, "-w"], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return null;
   }
 }
 

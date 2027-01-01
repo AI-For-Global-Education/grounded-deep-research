@@ -24,4 +24,6 @@ question with a cited report: plan, retrieve, write, critique, revise. The CLIs 
 - For a provider other than Azure OpenAI, change only src/ai.ts and keep its function signatures.
 - The paper finder (batch type research-access) sends DOIs and titles to Crossref, OpenAlex,
   Unpaywall, Semantic Scholar and CORE. Turn it on only if the user wants that.
-- Check every change with `npm run typecheck`.
+- Sources, checks and judges live in src/modules, one file each. `npm run research -- --list`
+  shows them. Turn on `consensus` or `web` only if the user wants questions sent to those services.
+- Check every change with `npm run typecheck` and `npm test`.
