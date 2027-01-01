@@ -1,11 +1,17 @@
 import { query, queryOne } from "./db";
 import { generateContent, generateContentWithResponses } from "./ai";
+import { DEFAULT_KNOWLEDGE_COLLECTION, normalizeKnowledgeCollection } from "./retrieval";
 import {
-  DEFAULT_KNOWLEDGE_COLLECTION,
-  findRelevantKnowledgeChunks,
-  normalizeKnowledgeCollection,
-  type KnowledgeChunk,
-} from "./retrieval";
+  gather,
+  labelFor,
+  ModuleChoiceError,
+  reviewReport,
+  selectModules,
+  type ModuleChoice,
+  type ResearchMode,
+  type Selection,
+} from "./modules";
+import type { Evidence, JudgeModule } from "./modules/types";
 import {
   DEFAULT_OUTLINE,
   plannerSystemPrompt,
@@ -15,7 +21,7 @@ import {
 } from "./config";
 import type { AuthUser } from "./types";
 
-export type ResearchMode = "internal" | "web" | "hybrid";
+export type { ResearchMode };
 export type ResearchReportType =
   | "briefing"
   | "evidence-map"
@@ -108,9 +114,9 @@ type Critique = {
   next_questions: string[];
 };
 
-type CreateResearchInput = {
+/** `mode`, `sources`, `checks`, `judges` and `without` choose the modules: see src/modules. */
+type CreateResearchInput = ModuleChoice & {
   question: string;
-  mode?: string | null;
   reportType?: string | null;
   collection?: string | null;
   maxSources?: number | null;
@@ -129,7 +135,6 @@ type ResearchStageOptions = {
   textVerbosity?: "low" | "medium" | "high";
 };
 
-const MODES = new Set<ResearchMode>(["internal", "web", "hybrid"]);
 const REPORT_TYPES = new Set<ResearchReportType>([
   "briefing",
   "evidence-map",
@@ -167,11 +172,7 @@ function sourceBlockChars(): number {
 }
 
 function tier1SynthesisMaxTokens(): number {
-  return envInt("AZURE_OPENAI_RESEARCH_TIER1_SYNTHESIS_MAX_TOKENS", 24000, 1000, 24000);
-}
-
-function normalizeMode(value: string | null | undefined): ResearchMode {
-  return MODES.has(value as ResearchMode) ? (value as ResearchMode) : "internal";
+  return envInt("AZURE_OPENAI_RESEARCH_TIER1_SYNTHESIS_MAX_TOKENS", 24000, 1000, 48000);
 }
 
 function normalizeReportType(value: string | null | undefined): ResearchReportType {
@@ -269,11 +270,11 @@ function normalisePlan(raw: Partial<ResearchPlan>, question: string): ResearchPl
   };
 }
 
-function chunkTitle(chunk: KnowledgeChunk, ordinal: number): string {
+function chunkTitle(chunk: Evidence, ordinal: number): string {
   return chunk.article_title || chunk.chunk_title || chunk.source_filename || `Source ${ordinal}`;
 }
 
-function pageLabel(chunk: KnowledgeChunk): string {
+function pageLabel(chunk: Evidence): string {
   if (!chunk.page_start) return "pages not specified";
   if (chunk.page_end && chunk.page_end !== chunk.page_start) {
     return `pp. ${chunk.page_start}-${chunk.page_end}`;
@@ -286,18 +287,19 @@ function snippet(text: string, max = 420): string {
   return clean.length > max ? `${clean.slice(0, max - 3).trim()}...` : clean;
 }
 
-function buildResearchSourceBlocks(chunks: KnowledgeChunk[]): string {
+function buildResearchSourceBlocks(chunks: Evidence[], judges: JudgeModule[] = []): string {
   const maxBodyChars = sourceBlockChars();
   return chunks
     .map((chunk, index) => {
       const id = `S${index + 1}`;
       const source = chunk.source_filename || chunk.source_uri || "Internal corpus";
+      const label = labelFor(judges, chunk);
       const body = chunk.body.slice(0, maxBodyChars).replace(/<\/source>/gi, "</ source>");
       return `<source id="${id}">
 Title: ${chunkTitle(chunk, index + 1)}
 Chunk: ${chunk.chunk_title}
 Source: ${source}
-Location: ${pageLabel(chunk)}
+Location: ${pageLabel(chunk)}${label ? `\nEvidence: ${label}` : ""}
 Excerpt:
 ${body}
 </source>`;
@@ -305,7 +307,7 @@ ${body}
     .join("\n\n");
 }
 
-function citationsFor(chunks: KnowledgeChunk[]) {
+function citationsFor(chunks: Evidence[], judges: JudgeModule[]) {
   return chunks.map((chunk, index) => ({
     id: `S${index + 1}`,
     title: chunkTitle(chunk, index + 1),
@@ -315,6 +317,12 @@ function citationsFor(chunks: KnowledgeChunk[]) {
     pageStart: chunk.page_start || null,
     pageEnd: chunk.page_end || null,
     score: Number(chunk.score || 0),
+    ...(chunk.facts && {
+      foundBy: chunk.facts.found_by,
+      url: chunk.facts.url,
+      doi: chunk.facts.doi,
+      evidence: labelFor(judges, chunk),
+    }),
   }));
 }
 
@@ -407,43 +415,7 @@ ${question}`,
   return normalisePlan(safeJson<Partial<ResearchPlan>>(raw, {}), question);
 }
 
-async function retrieveForPlan(
-  plan: ResearchPlan,
-  maxSources: number,
-  collection: string
-): Promise<{ chunks: KnowledgeChunk[]; warnings: string[] }> {
-  const chunks = new Map<string, KnowledgeChunk>();
-  const warnings: string[] = [];
-  for (const searchQuery of plan.search_queries) {
-    let found: KnowledgeChunk[] = [];
-    try {
-      found = await findRelevantKnowledgeChunks({
-        q: searchQuery,
-        collection,
-        limit: Math.min(8, maxSources),
-      });
-    } catch (err: any) {
-      const message = String(err?.message || err).slice(0, 240);
-      warnings.push(`Retrieval failed for query "${searchQuery.slice(0, 120)}": ${message}`);
-      continue;
-    }
-    for (const chunk of found) {
-      const previous = chunks.get(chunk.id);
-      if (!previous || Number(chunk.score || 0) > Number(previous.score || 0)) {
-        chunks.set(chunk.id, chunk);
-      }
-    }
-    if (chunks.size >= maxSources) break;
-  }
-  return {
-    chunks: Array.from(chunks.values())
-      .sort((a, b) => Number(b.score || 0) - Number(a.score || 0))
-      .slice(0, maxSources),
-    warnings,
-  };
-}
-
-async function writeSources(runId: string, chunks: KnowledgeChunk[]) {
+async function writeSources(runId: string, chunks: Evidence[]) {
   await query("DELETE FROM knowledge_research_sources WHERE run_id = $1::uuid", [runId]);
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
@@ -458,7 +430,8 @@ async function writeSources(runId: string, chunks: KnowledgeChunk[]) {
        )`,
       [
         runId,
-        chunk.id,
+        // Only stored documents have a row to point at.
+        chunk.facts ? null : chunk.id,
         chunk.article_id || null,
         chunk.source_id || null,
         i + 1,
@@ -470,7 +443,7 @@ async function writeSources(runId: string, chunks: KnowledgeChunk[]) {
         chunk.page_end || null,
         Number(chunk.score || 0),
         snippet(chunk.body),
-        JSON.stringify({ citationId: `S${i + 1}` }),
+        JSON.stringify({ citationId: `S${i + 1}`, ...chunk.facts }),
       ]
     );
   }
@@ -482,7 +455,8 @@ async function synthesizeReport(
   mode: ResearchMode,
   reportType: ResearchReportType,
   collection: string,
-  chunks: KnowledgeChunk[],
+  chunks: Evidence[],
+  judges: JudgeModule[],
   deployment: string | undefined,
   profile: ResearchModelProfile
 ): Promise<string> {
@@ -502,7 +476,7 @@ Preferred outline:
 ${plan.outline.map((s) => `- ${s}`).join("\n")}
 
 Source blocks:
-${buildResearchSourceBlocks(chunks)}`;
+${buildResearchSourceBlocks(chunks, judges)}`;
 
   return generateResearchStage(synthesisSystemPrompt(), [{ role: "user", content: user }], {
     timeoutMs: profile === "tier1" ? tier1StageTimeoutMs("SYNTHESIS", 480000) : 120000,
@@ -514,9 +488,19 @@ ${buildResearchSourceBlocks(chunks)}`;
   });
 }
 
+function flagSection(flags: string[]): string {
+  if (!flags.length) return "";
+  return `
+Claims a fixed rule found resting on one weak study:
+${flags.slice(0, 15).map((flag) => `- ${flag}`).join("\n")}
+List each one under unsupported_claims unless the report already states that limit.
+`;
+}
+
 async function critiqueReport(
   report: string,
   citations: any[],
+  flags: string[],
   deployment: string | undefined,
   profile: ResearchModelProfile
 ): Promise<Critique> {
@@ -527,7 +511,7 @@ async function critiqueReport(
         role: "user",
         content: `Available citations:
 ${JSON.stringify(citations)}
-
+${flagSection(flags)}
 Report:
 ${report.slice(0, 45000)}`,
       },
@@ -560,7 +544,8 @@ ${report.slice(0, 45000)}`,
 async function reviseReportFromCritique(
   draft: string,
   critique: Critique,
-  chunks: KnowledgeChunk[],
+  chunks: Evidence[],
+  judges: JudgeModule[],
   deployment: string | undefined,
   profile: ResearchModelProfile
 ): Promise<string> {
@@ -574,7 +559,7 @@ async function reviseReportFromCritique(
 ${issues.map((issue) => `- ${issue}`).join("\n")}
 
 Available source blocks:
-${buildResearchSourceBlocks(chunks)}
+${buildResearchSourceBlocks(chunks, judges)}
 
 Draft report:
 ${draft.slice(0, 70000)}`;
@@ -583,7 +568,7 @@ ${draft.slice(0, 70000)}`;
     timeoutMs: profile === "tier1" ? tier1StageTimeoutMs("REVISION", 480000) : 120000,
     deployment,
     useResponses: shouldUseResponses(profile, deployment),
-    maxTokens: profile === "tier1" ? 24000 : undefined,
+    maxTokens: profile === "tier1" ? 40000 : undefined,
     reasoningEffort: profile === "tier1" ? tier1ReasoningEffort() : undefined,
     textVerbosity: profile === "tier1" ? "high" : "medium",
   });
@@ -641,7 +626,18 @@ export async function createAndRunResearch(user: AuthUser, input: CreateResearch
     throw new ResearchInputError("Research question is too long");
   }
 
-  const mode = normalizeMode(input.mode);
+  let selection: Selection;
+  try {
+    selection = selectModules(input);
+  } catch (err: any) {
+    throw err instanceof ModuleChoiceError ? new ResearchInputError(err.message) : err;
+  }
+  const { mode, sources, checks, judges } = selection;
+  const moduleNames = {
+    sources: sources.map((module) => module.name),
+    checks: checks.map((module) => module.name),
+    judges: judges.map((module) => module.name),
+  };
   const reportType = normalizeReportType(input.reportType);
   const collection = normalizeKnowledgeCollection(input.collection || DEFAULT_KNOWLEDGE_COLLECTION);
   const maxSources = clampSourceLimit(input.maxSources);
@@ -718,15 +714,14 @@ export async function createAndRunResearch(user: AuthUser, input: CreateResearch
     criticDeployment,
     finalDeployment,
   });
-  if (mode !== "internal") {
-    await addEvent(
-      run.id,
-      "warning",
-      "Internal retrieval only",
-      "Web retrieval is not wired in this build; this run uses the internal corpus.",
-      { requestedMode: mode }
-    );
-  }
+  await addEvent(
+    run.id,
+    "planning",
+    "Modules selected",
+    Object.entries(moduleNames).map(([kind, chosen]) => `${kind}: ${chosen.join(", ") || "none"}`).join("; "),
+    moduleNames
+  );
+  for (const warning of selection.warnings) await addEvent(run.id, "warning", "Source skipped", warning);
 
   try {
     await updateRun(run.id, { status: "planning" });
@@ -743,20 +738,40 @@ export async function createAndRunResearch(user: AuthUser, input: CreateResearch
     await addEvent(
       run.id,
       "retrieval",
-      "Retrieving internal sources",
-      `Searching the corpus with ${plan.search_queries.length} queries.`,
+      "Retrieving sources",
+      `Searching ${moduleNames.sources.join(", ")} with ${plan.search_queries.length} queries.`,
       { searchQueries: plan.search_queries, collection }
     );
-    const retrieval = await retrieveForPlan(plan, maxSources, collection);
-    const chunks = retrieval.chunks;
+    const retrieval = await gather(selection, {
+      question,
+      queries: plan.search_queries,
+      collection,
+      limit: maxSources,
+    });
+    const chunks = retrieval.evidence;
     for (const warning of retrieval.warnings) {
-      await addEvent(run.id, "warning", "Retrieval query failed", warning, { collection });
+      await addEvent(run.id, "warning", "Retrieval problem", warning, { collection });
     }
+    await addEvent(
+      run.id,
+      "retrieval",
+      "Sources chosen",
+      Object.entries(retrieval.counts).map(([name, count]) => `${name}: ${count}`).join("; "),
+      {
+        counts: retrieval.counts,
+        dropped: retrieval.dropped.map(({ item, reason }) => ({
+          title: item.article_title,
+          url: item.source_uri,
+          foundBy: item.facts?.found_by,
+          reason,
+        })),
+      }
+    );
     if (!chunks.length) {
-      const detail = retrieval.warnings.length
-        ? `No relevant chunks were found for this question. Retrieval errors: ${retrieval.warnings.join(" | ")}`
-        : "No relevant chunks were found for this question.";
-      throw new Error(detail);
+      const detail = ["No relevant sources were found for this question."];
+      if (retrieval.dropped.length) detail.push(`${retrieval.dropped.length} were dropped by the checks.`);
+      if (retrieval.warnings.length) detail.push(`Retrieval errors: ${retrieval.warnings.join(" | ")}`);
+      throw new Error(detail.join(" "));
     }
     await writeSources(run.id, chunks);
     await updateRun(run.id, { retrieved_chunk_count: chunks.length });
@@ -775,14 +790,18 @@ export async function createAndRunResearch(user: AuthUser, input: CreateResearch
       reportType,
       collection,
       chunks,
+      judges,
       synthesisDeployment,
       modelProfile
     );
     assertSubstantiveMarkdown(content, "Synthesis");
-    const citations = citationsFor(chunks);
+    const citations = citationsFor(chunks, judges);
+    let flags = reviewReport(judges, content, chunks);
 
     await updateRun(run.id, { status: "critiquing" });
-    await addEvent(run.id, "critique", "Checking evidence discipline", "Reviewing report quality.");
+    await addEvent(run.id, "critique", "Checking evidence discipline", "Reviewing report quality.", {
+      weakEvidence: flags,
+    });
     let critique: Critique = {
       quality_score: null,
       quality_issues: [],
@@ -790,7 +809,7 @@ export async function createAndRunResearch(user: AuthUser, input: CreateResearch
       next_questions: [],
     };
     try {
-      critique = await critiqueReport(content, citations, criticDeployment, modelProfile);
+      critique = await critiqueReport(content, citations, flags, criticDeployment, modelProfile);
     } catch (err: any) {
       critique.quality_issues = [`Critique pass failed: ${String(err?.message || err).slice(0, 240)}`];
       await addEvent(run.id, "warning", "Critique pass failed", critique.quality_issues[0]);
@@ -808,7 +827,14 @@ export async function createAndRunResearch(user: AuthUser, input: CreateResearch
         { finalDeployment }
       );
       try {
-        const revised = await reviseReportFromCritique(content, critique, chunks, finalDeployment, modelProfile);
+        const revised = await reviseReportFromCritique(
+          content,
+          critique,
+          chunks,
+          judges,
+          finalDeployment,
+          modelProfile
+        );
         if (isSubstantiveRevision(revised, content)) {
           finalContent = revised;
         } else {
@@ -834,15 +860,17 @@ export async function createAndRunResearch(user: AuthUser, input: CreateResearch
     const shouldSecondCritique =
       modelProfile === "tier1" && envFlag("AZURE_OPENAI_RESEARCH_TIER1_SECOND_CRITIQUE", true);
     if (shouldSecondCritique && finalContent !== content) {
+      flags = reviewReport(judges, finalContent, chunks);
       await updateRun(run.id, { status: "critiquing" });
       await addEvent(
         run.id,
         "critique",
         "Checking revised report",
-        "Running final tier-1 spot-check critique after revision."
+        "Running final tier-1 spot-check critique after revision.",
+        { weakEvidence: flags }
       );
       try {
-        critique = await critiqueReport(finalContent, citations, criticDeployment, modelProfile);
+        critique = await critiqueReport(finalContent, citations, flags, criticDeployment, modelProfile);
       } catch (err: any) {
         await addEvent(
           run.id,
@@ -920,6 +948,7 @@ export class ResearchInputError extends Error {
 
 export const __researchTestInternals = {
   buildResearchSourceBlocks,
+  flagSection,
   tier1SynthesisMaxTokens,
   assertSubstantiveMarkdown,
   isSubstantiveRevision,

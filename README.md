@@ -1,8 +1,9 @@
 # Grounded Deep Research
 
 A source-grounded, multi-stage research pipeline that produces cited reports over
-**your own document corpus** — not the open web. Give it a question; it plans
-retrieval queries, pulls the most relevant passages from your corpus, writes a
+**your own document corpus**. Peer-reviewed papers and the open web can be switched
+on as extra sources. Give it a question; it plans
+retrieval queries, pulls the most relevant passages, writes a
 report that cites every substantive claim with `[S1]`-style ids, then critiques
 and revises its own draft before saving.
 
@@ -73,6 +74,7 @@ Follow the Quickstart below.
                     ├─────────────────────────────────────────────────────┤
                     │  2. RETRIEVE hybrid search over your corpus:         │
                     │              semantic (embeddings) + full-text       │
+                    │     optional: Consensus, web search, paper checks    │
                     ├─────────────────────────────────────────────────────┤
                     │  3. SYNTHESIZE  write a grounded report; cite [S1]…  │
                     │                 (never invents sources/pages/authors)│
@@ -104,7 +106,7 @@ dies mid-item.
 
 ## Why it's different from "just call an LLM"
 
-- **Grounded.** The model only sees passages retrieved from your corpus, wrapped
+- **Grounded.** The model only sees passages retrieved from your chosen sources, wrapped
   as `<source id="S1">…</source>` blocks, and is told to treat them as data, not
   instructions (a prompt-injection guard). Claims must cite a source id.
 - **Self-checking.** A separate critic pass scores the draft and lists
@@ -167,6 +169,35 @@ That runs the full plan → retrieve → synthesize → critique loop and writes
 cited markdown report to `report.md`. Add `--profile tier1` for the slower,
 higher-quality reasoning + revise + re-critique path.
 
+### 6. Choose sources, checks and judges
+
+By default only your stored documents are searched. Each part below can be switched
+on or left out by name, in any combination.
+
+| Name | Kind | What it does | Needs |
+|------|------|--------------|-------|
+| `corpus` | source | Searches your stored documents | |
+| `consensus` | source | Searches peer-reviewed papers on [Consensus](https://consensus.app), preprints excluded | `CONSENSUS_API_KEY` |
+| `web` | source | Claude searches the web and opens pages. Only text quoted from those pages is used | `ANTHROPIC_API_KEY` |
+| `exists` | check | Drops papers that Crossref and OpenAlex cannot find | |
+| `retracted` | check | Drops papers marked as retracted | |
+| `labels` | judge | Shows the writer and critic each paper's study type, sample size and journal ranking | |
+| `weak-evidence` | judge | Flags claims that rest on one small, unranked or preprint study | |
+
+```bash
+npm run research -- --list                                  # every part, and what it still needs
+npm run research -- --question "..." --mode hybrid          # corpus + consensus + web
+npm run research -- --question "..." --mode web             # consensus + web
+npm run research -- --question "..." --sources corpus,consensus
+npm run research -- --question "..." --mode hybrid --without web,labels
+npm run research -- --question "..." --sources consensus --checks none --judges none
+```
+
+Set `RESEARCH_SOURCES`, `RESEARCH_CHECKS`, `RESEARCH_JUDGES` and `RESEARCH_WITHOUT`
+in `.env` for standing choices; a flag wins over them. Checks and judges act only on
+sources from outside your corpus. Batch runs use the corpus only. To add a part of
+your own, see [REPURPOSING.md](./REPURPOSING.md#10-add-or-remove-a-source-check-or-judge).
+
 ---
 
 ## Batch queue & long documents
@@ -216,6 +247,8 @@ Pass `--report-type` (CLI) or `reportType` (API). All are grounded and cited:
 | `src/config.ts` | **The file you edit to repurpose it** — domain profile + all prompts |
 | `src/research.ts` | Core pipeline: plan → retrieve → synthesize → critique → revise |
 | `src/retrieval.ts` | Hybrid semantic + full-text retrieval over the corpus |
+| `src/modules/` | The sources, checks and judges, one file each, listed in `index.ts` |
+| `test/` | Offline tests: `npm test` |
 | `src/ai.ts` | Azure OpenAI client (chat, Responses API, embeddings) |
 | `src/db.ts` | Postgres pool + query helpers |
 | `src/research-sectioning.ts` | Split a long document into balanced sections |
@@ -244,9 +277,14 @@ environment variables.
 | **Azure OpenAI** | `src/ai.ts` | **Yes** | Your questions and the retrieved corpus passages, sent for planning, synthesis, critique, and embeddings. |
 | **Azure Blob Storage** | `src/research-artifacts.ts` | No | Large batch inputs/outputs — only if `RESEARCH_STORAGE_CONNECTION` is set; otherwise they stay on local disk (`.research-artifacts/`). |
 | **Crossref / OpenAlex / Unpaywall / Semantic Scholar / CORE** | `src/research-access.ts` | No | Only the DOIs / titles you look up, only for the `research-access` batch type, and only for providers you've given a contact email or API key. |
+| **Consensus** | `src/modules/sources/consensus.ts` | No | The question and the planned search queries, only when `consensus` is chosen. |
+| **Anthropic** | `src/modules/sources/web.ts` | No | The question and the planned search queries, only when `web` is chosen. |
+| **Crossref / OpenAlex** | `src/modules/lookup.ts` | No | DOIs and titles of papers found outside your corpus, only when `exists` or `retracted` is on. |
 
 Notes:
 
+- Planned queries can repeat details from your question. Keep to `corpus` if the
+  question itself is confidential.
 - The core pipeline (plan → retrieve → synthesize → critique → revise) needs
   **only Azure OpenAI**. The scholarly source-finder and blob storage are optional.
 - Each scholarly provider activates only when its credential is present

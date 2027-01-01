@@ -5,19 +5,38 @@
  * Usage:
  *   npm run research -- --question "What does the corpus say about X?" \
  *     [--collection my-corpus] [--report-type gap-audit] [--profile tier1] \
- *     [--max-sources 18] [--out report.md]
+ *     [--max-sources 18] [--out report.md] \
+ *     [--mode hybrid] [--sources corpus,consensus] [--checks none] \
+ *     [--judges labels] [--without web]
+ *   npm run research -- --list
  *
+ * mode:        internal (stored documents) | web (outside sources) | hybrid (both)
+ * --list:      show every module and whether it is ready to use
  * report-type: briefing | evidence-map | implementation-plan | literature-synthesis | gap-audit
  * profile:     standard (fast) | tier1 (reasoning + revise + re-critique)
  */
-import { loadEnv, arg, OWNER_ID } from "./_env";
+import { loadEnv, arg, hasFlag, OWNER_ID } from "./_env";
 loadEnv();
 
 import fs from "fs";
 import { createAndRunResearch } from "../src/research";
 import { closePool } from "../src/db";
+import { CHECKS, JUDGES, missingKeys, MODE_SOURCES, SOURCES } from "../src/modules";
+
+function listModules() {
+  for (const [kind, modules] of Object.entries({ sources: SOURCES, checks: CHECKS, judges: JUDGES })) {
+    console.log(`\n${kind}`);
+    for (const module of modules) {
+      const missing = missingKeys(module);
+      console.log(`  ${module.name.padEnd(14)} ${module.about}${missing.length ? ` [needs ${missing.join(", ")}]` : ""}`);
+    }
+  }
+  console.log("\nmodes");
+  for (const [mode, sources] of Object.entries(MODE_SOURCES)) console.log(`  ${mode.padEnd(14)} ${sources.join(", ")}`);
+}
 
 async function main() {
+  if (hasFlag("--list")) return listModules();
   const question = arg("--question");
   if (!question) throw new Error('Provide --question "..."');
 
@@ -29,6 +48,11 @@ async function main() {
       reportType: arg("--report-type", "") || null,
       modelProfile: arg("--profile", "") || null,
       maxSources: arg("--max-sources") ? Number(arg("--max-sources")) : null,
+      mode: arg("--mode"),
+      sources: arg("--sources"),
+      checks: arg("--checks"),
+      judges: arg("--judges"),
+      without: arg("--without"),
     }
   );
 
@@ -38,7 +62,16 @@ async function main() {
 
   console.log(`\n=== ${report?.title || run?.title || "Report"} ===`);
   console.log(`run id: ${run?.id}`);
-  console.log(`status: ${run?.status}   quality: ${run?.quality_score ?? "n/a"}   sources: ${sources.length}\n`);
+  console.log(`status: ${run?.status}   quality: ${run?.quality_score ?? "n/a"}   sources: ${sources.length}`);
+  for (const event of detail?.events || []) {
+    if (event.title === "Modules selected") console.log(event.detail);
+    if (event.title === "Sources chosen") {
+      console.log(`found by ${event.detail}`);
+      for (const drop of event.metadata.dropped) console.log(`dropped: ${drop.title} (${drop.reason})`);
+    }
+    if (event.event_type === "warning") console.log(`warning: ${event.detail}`);
+  }
+  console.log("");
 
   if (report?.content_md) {
     const outFile = arg("--out");

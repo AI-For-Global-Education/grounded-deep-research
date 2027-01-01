@@ -52,6 +52,39 @@ export const DEFAULT_OUTLINE = [
 ];
 
 // ----------------------------------------------------------------------------
+// Optional style guide injection. Set RESEARCH_STYLE_GUIDE_PATH to the path of
+// a markdown style guide and its full text gets appended to the synthesis,
+// critique, and revision prompts below. Leave unset and the pipeline stays
+// exactly as domain-neutral as documented above — this is additive, not a
+// required part of retargeting the pipeline.
+// ----------------------------------------------------------------------------
+
+import { readFileSync } from "node:fs";
+
+let _styleGuideCache: string | null | undefined;
+
+function loadStyleGuide(): string | null {
+  if (_styleGuideCache !== undefined) return _styleGuideCache;
+  const path = process.env.RESEARCH_STYLE_GUIDE_PATH;
+  if (!path) {
+    _styleGuideCache = null;
+    return null;
+  }
+  try {
+    _styleGuideCache = readFileSync(path, "utf-8");
+  } catch {
+    _styleGuideCache = null;
+  }
+  return _styleGuideCache;
+}
+
+function styleGuideSection(instruction: string): string {
+  const guide = loadStyleGuide();
+  if (!guide) return "";
+  return `\n\n---\n\nSTYLE GUIDE (mandatory when writing in the guide's language)\n${instruction}\n\n${guide}\n\n---`;
+}
+
+// ----------------------------------------------------------------------------
 // Prompt builders. Each returns the SYSTEM prompt for one pipeline stage.
 // ----------------------------------------------------------------------------
 
@@ -105,7 +138,9 @@ If the report type is gap-audit, classify each gap as one of:
 - closable from the supplied corpus
 - citation repair or extraction verification needed
 - external acquisition or web/grey-literature check needed
-- primary-data gap that the corpus cannot close.`;
+- primary-data gap that the corpus cannot close.${styleGuideSection(
+    "The writing rules above are the general default. Where they conflict with this guide, the guide wins. Part I is the normative/voice foundation; Part II is the mechanical, verifiable rule set (sentence-length caps, footnote density, hedging discipline, section openings, citation apparatus, verbal tics) — apply Part II sentence by sentence."
+  )}`;
 }
 
 export function critiqueSystemPrompt(): string {
@@ -129,7 +164,9 @@ Check:
 - usefulness for the intended audience
 
 Do not reward fluent prose if evidence discipline is weak. Return concise,
-actionable issues only.`;
+actionable issues only.${styleGuideSection(
+    "In addition to evidence discipline, check the report against this guide's mechanical rules (Part II): sentence-length caps by mode, footnote-per-sentence limits, the nominalization-chain rule, hedging discipline, section-opening hooks, the verbal-tics list, and the citation-apparatus rules. Report violations as quality_issues, phrased as concretely as the evidence issues above."
+  )}`;
 }
 
 export function revisionSystemPrompt(): string {
@@ -146,7 +183,9 @@ Improve the report only where the critique or the supplied sources justify it:
 - add caveats where evidence is indirect
 - remove unsupported embellishment
 - clarify transitions and signposting
-- preserve useful nuance
+- preserve useful nuance${styleGuideSection(
+    "Also apply this guide's rules as part of the revision: fix any mechanical violation the critique flagged (sentence length, footnote density, nominalization, hedging, section openings, verbal tics, citation apparatus — Part II) and align tone and register with Part I. Do not soften or remove a valid source citation to satisfy a style rule — citation discipline above always wins over style."
+  )}
 
 Return only the revised Markdown report.`;
 }
