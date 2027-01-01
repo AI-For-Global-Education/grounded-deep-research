@@ -2,8 +2,13 @@
  * Splits a long document into a small number of balanced audit sections so each
  * can be researched independently (then reassembled by research-assembly.ts).
  * Prefers splitting on markdown headings; falls back to char-balanced blocks.
+ * No text is dropped, and a section over MAX_SECTION_CHARS is split again, so a
+ * long document can give more sections than asked for.
  * Pure functions — no I/O.
  */
+
+/** Must stay below what a prompt shows of one section (claimSurfaceExcerpt in research-batches.ts). */
+export const MAX_SECTION_CHARS = 8000;
 
 export type MarkdownAuditSection = {
   sectionId: string;
@@ -60,7 +65,36 @@ function headingBlocks(markdown: string): Array<{ heading: string; markdown: str
   if (current.join("\n").trim()) {
     blocks.push({ heading, markdown: current.join("\n").trim() });
   }
-  return blocks.filter((block) => block.markdown.length > 300);
+
+  // A short block joins its neighbour rather than being dropped.
+  const joined: Array<{ heading: string; markdown: string }> = [];
+  for (const block of blocks) {
+    const previous = joined[joined.length - 1];
+    if (previous && (block.markdown.length <= 300 || previous.markdown.length <= 300)) {
+      previous.markdown += `\n\n${block.markdown}`;
+      previous.heading = previous.heading || block.heading;
+    } else {
+      joined.push(block);
+    }
+  }
+  return joined;
+}
+
+/** Cut text into pieces of at most MAX_SECTION_CHARS, at paragraphs, then at spaces. */
+function splitLongBlock(block: { heading: string; markdown: string }): Array<{ heading: string; markdown: string }> {
+  const pieces: string[] = [];
+  let rest = block.markdown.trim();
+  while (rest.length > MAX_SECTION_CHARS) {
+    const window = rest.slice(0, MAX_SECTION_CHARS);
+    const cut = [window.lastIndexOf("\n\n"), window.lastIndexOf(" "), MAX_SECTION_CHARS].find((at) => at > 0)!;
+    pieces.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) pieces.push(rest);
+  return pieces.map((markdown, index) => ({
+    heading: index && block.heading ? `${block.heading} (part ${index + 1})` : block.heading,
+    markdown,
+  }));
 }
 
 function balancedBlocks(markdown: string, count: number): Array<{ heading: string; markdown: string }> {
@@ -112,9 +146,11 @@ export function splitMarkdownIntoAuditSections(input: SplitInput): MarkdownAudit
   const headingCandidates = headingBlocks(markdown);
   const usefulHeadingSplit =
     headingCandidates.length >= 2 && headingCandidates.length <= targetCount + 2;
-  const blocks = usefulHeadingSplit
-    ? mergeToTarget(headingCandidates, targetCount)
-    : balancedBlocks(markdown, targetCount);
+  const blocks = (
+    usefulHeadingSplit
+      ? mergeToTarget(headingCandidates, targetCount)
+      : balancedBlocks(markdown, targetCount)
+  ).flatMap(splitLongBlock);
   const sectionCount = blocks.length;
 
   return blocks.map((block, index) => {

@@ -180,7 +180,8 @@ npm run worker -- --batch-id <id> --max-items 200
 ```
 
 The split heuristic (`src/research-sectioning.ts`) prefers markdown headings and
-falls back to char-balanced blocks. The assembly prompt is
+falls back to char-balanced blocks. A section over 8,000 characters is split again, so
+a long document can give more sections than you asked for. The assembly prompt is
 `assemblySystemPrompt()` in `src/config.ts`.
 
 ## 8. Run it as a service instead of a CLI
